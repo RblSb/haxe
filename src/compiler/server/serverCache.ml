@@ -394,16 +394,10 @@ let check_module sctx com m_path m_extra p =
 let get_hxb_module com cc path typing_mode =
 	try
 		let mc = cc#get_hxb_module path in
-		match get_typing_mode com mc.mc_extra with
-			| AllowPartialTyping ->
-				mc.mc_extra.m_cache_state <- MSGood;
-				BinaryModule mc
-			| FullTyping ->
-				begin match mc.mc_extra.m_cache_state with
-					| MSBad reason when typing_mode = AllowPartialTyping -> BadBinaryModule (mc, reason)
-					| MSBad reason -> BadModule reason
-					| _ -> BinaryModule mc
-				end
+		match mc.mc_extra.m_cache_state with
+			| MSBad reason when typing_mode = AllowPartialTyping -> BadBinaryModule (mc, reason)
+			| MSBad reason -> BadModule reason
+			| _ -> BinaryModule mc
 	with Not_found ->
 		NoModule
 
@@ -439,7 +433,11 @@ class hxb_reader_api_server
 			m
 		| BinaryModule mc ->
 			let reader = new HxbReader.hxb_reader path com.hxb_reader_stats (if Common.defined com Define.HxbTimes then Some com.timer_ctx else None) in
-			let typing_mode = get_typing_mode com mc.mc_extra in
+			let own_typing_mode = get_typing_mode com mc.mc_extra in
+			let typing_mode = match full_restore with
+				| AllowPartialTyping -> AllowPartialTyping
+				| FullTyping -> own_typing_mode
+			in
 			let f_next chunks until =
 				let macro = if com.is_macro_context then " (macro)" else "" in
 				let f  = reader#read_chunks_until (self :> HxbReaderApi.hxb_reader_api) chunks until in
@@ -452,11 +450,15 @@ class hxb_reader_api_server
 				 our current display file if we're in display mode. Fields are read right away
 				 because nothing flushes a delayed read when we get here from a lazy type. *)
 			ignore(f_next chunks (match typing_mode with FullTyping -> EOM | AllowPartialTyping -> EOF));
+			(* If a module requiring full typing (e.g. the display file) was restored during an
+			   AllowPartialTyping read without check_module, don't leave the unchecked/partial
+			   module in com.module_lut so it will still be checked and fully loaded when needed. *)
+			if full_restore = AllowPartialTyping && own_typing_mode = FullTyping then
+				com.module_lut#remove m.m_path;
 			incr com.request_scope.stats.s_modules_restored;
 			m
 		| BadBinaryModule (mc, reason) ->
 			let reader = new HxbReader.hxb_reader path com.hxb_reader_stats (if Common.defined com Define.HxbTimes then Some com.timer_ctx else None) in
-			let typing_mode = get_typing_mode com mc.mc_extra in
 			let f_next chunks until =
 				let macro = if com.is_macro_context then " (macro)" else "" in
 				let f  = reader#read_chunks_until (self :> HxbReaderApi.hxb_reader_api) chunks until in
@@ -469,7 +471,10 @@ class hxb_reader_api_server
 			(* We try to avoid reading expressions as much as possible, so we only do this for
 				 our current display file if we're in display mode. Fields are read right away
 				 because nothing flushes a delayed read when we get here from a lazy type. *)
-			ignore(f_next chunks (match typing_mode with FullTyping -> EOM | AllowPartialTyping -> EOF));
+			ignore(f_next chunks EOF);
+			(* Remove the invalidated module from com.module_lut right away so lazy HXB references
+			   forced after add_modules do not leave a stale MSBad module in the context. *)
+			com.module_lut#remove m.m_path;
 			incr com.request_scope.stats.s_modules_restored;
 			m
 		| BadModule reason ->
@@ -552,7 +557,7 @@ let rec add_modules sctx com delay (m : module_def) (from_binary : bool) (p : po
 							| NoModule ->
 								failwith (Printf.sprintf "Unexpectedly could not find module %s as a dependency of %s" (s_type_path mpath) (s_type_path m0.m_path))
 							| BadBinaryModule (_, reason) | BadModule reason when typing_mode = AllowPartialTyping ->
-								com.warning WIgnoredBadModule com.warning_options (Printf.sprintf "Ignored bad dependency %s (%s) of %s" (s_type_path m.m_path) (Printer.s_module_skip_reason reason) (s_type_path m0.m_path)) p;
+								com.warning WIgnoredBadModule com.warning_options (Printf.sprintf "Ignored bad dependency %s (%s) of %s" (s_type_path mpath) (Printer.s_module_skip_reason reason) (s_type_path m0.m_path)) p;
 								None
 							| BadBinaryModule (_, reason) ->
 								failwith (Printf.sprintf "Unexpected bad hxb module %s (%s) as a dependency of %s" (s_type_path mpath) (Printer.s_module_skip_reason reason) (s_type_path m0.m_path))
