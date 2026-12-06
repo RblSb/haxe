@@ -610,8 +610,9 @@ let type_assign ctx e1 e2 with_type p =
 			let dispatcher = new call_dispatcher ctx (MSet (Some e2)) with_type p in
 			dispatcher#accessor_call fa [] [e2]
 		| AKAccess(a,tl,c,ebase,ekey) ->
-			let e2 = type_rhs WithType.value in
-			mk_array_set_call ctx (AbstractCast.find_array_write_access ctx a tl ekey e2 p) c ebase p
+			let fields,with_type = AbstractCast.array_write_candidates ctx a tl ekey p in
+			let e2 = type_rhs with_type in
+			mk_array_set_call ctx (AbstractCast.find_array_write_access ctx a ~fields tl ekey e2 p) c ebase p
 		| AKResolve(sea,name) ->
 			let eparam = sea.se_this in
 			let e_name = Texpr.Builder.make_string ctx.t name null_pos in
